@@ -46,9 +46,3 @@ The result scale is reasonable for the daily aggregated target. The test target 
 ```bash
 make full
 ```
-
-For a faster smoke test:
-
-```bash
-make quick
-```

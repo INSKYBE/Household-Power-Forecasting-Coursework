@@ -1,93 +1,37 @@
 # Household Power Forecasting Coursework
 
-This repository contains a complete, reproducible solution for the 2026 professional master's Machine Learning course project. It trains three models for multivariate household electricity forecasting:
+本仓库为机器学习课程大作业代码与报告，任务是根据过去 90 天的家庭用电日聚合特征，直接预测未来 90 天和 365 天的全局有功功率。
 
-- LSTM encoder
-- Transformer encoder
-- Multi-scale convolution-attention model proposed for this report
+## 内容
 
-The task uses the UCI Individual Household Electric Power Consumption dataset, aggregates minute-level measurements into daily features, and trains separate models for 90-day and 365-day forecasting horizons.
+- `report/main.pdf`：最终课程报告
+- `report/main.tex`：报告 LaTeX 源文件
+- `src/`：数据处理、窗口构造、指标和模型代码
+- `scripts/prepare_data.py`：下载并构造 UCI 日级数据
+- `scripts/run_experiments.py`：训练 LSTM、Transformer 和 Conv-Transformer
+- `scripts/make_report_assets.py`：生成报告中的表格截图和预测曲线
+- `data/processed/`：训练集、测试集和日聚合数据
+- `results/`：五轮实验指标、汇总结果和预测曲线数据
+- `figures/`：报告使用的图片
 
-## Artifacts
-
-- Report PDF: [`report/main.pdf`](report/main.pdf)
-- Report source: [`report/main.tex`](report/main.tex)
-- Personal metadata placeholder: [`report/metadata.tex`](report/metadata.tex)
-- Result summary: [`RESULTS.md`](RESULTS.md)
-- Requirement audit: [`SUBMISSION_AUDIT.md`](SUBMISSION_AUDIT.md)
-- Prediction figures: [`figures/`](figures/)
-- Experiment outputs: [`results/`](results/)
-
-## Project Layout
-
-```text
-src/                  model, data, windowing, and metric code
-scripts/              data preparation, training, plotting, checks, packaging
-data/processed/       generated daily train/test CSV files
-results/              metrics and prediction CSV files
-figures/              screenshots and plots used by the report
-report/               LaTeX source and compiled PDF
-```
-
-## Reproduce
+## 复现实验
 
 ```bash
-uv venv .venv
-uv pip install --python .venv/bin/python -r requirements.txt
-.venv/bin/python scripts/run_experiments.py --epochs 24 --runs 5
-.venv/bin/python scripts/make_report_assets.py
-tectonic -o report report/main.tex
+make setup
+make full
 ```
 
-For a fast smoke test:
+`make full` 会重新构造数据、运行五轮实验、生成图片并编译报告。若只想重新编译报告，可运行：
 
 ```bash
-.venv/bin/python scripts/run_experiments.py --quick
-.venv/bin/python scripts/make_report_assets.py
-tectonic -o report report/main.tex
-```
-
-Convenience targets are also available:
-
-```bash
-make quick        # smoke-test training, figures, and report
-make full         # full five-run experiments, figures, and report
-make draft-check  # verify current draft; placeholders are allowed
-make final-check  # verify final submission; placeholders are not allowed
-make finalize     # fill metadata, rebuild report, and run final-check
-make package      # create a clean local zip under dist/
-```
-
-To fill the report metadata without editing LaTeX by hand:
-
-```bash
-make metadata NAME="范子昕" STUDENT_ID="20255227111" GITHUB_URL="https://github.com/INSKYBE/Household-Power-Forecasting-Coursework"
 make report
 ```
 
-For the final pass after you know the GitHub URL:
+## 主要结果
 
-```bash
-make finalize NAME="范子昕" STUDENT_ID="20255227111" GITHUB_URL="https://github.com/INSKYBE/Household-Power-Forecasting-Coursework"
-```
+| Horizon | 最优模型 | MSE | MAE |
+| --- | --- | ---: | ---: |
+| 90 天 | LSTM | 147479.51 | 292.41 |
+| 365 天 | Conv-Transformer | 158912.22 | 304.00 |
 
-This command fills `report/metadata.tex`, rebuilds the PDF, and runs the strict final checker.
-
-## Outputs
-
-- `data/processed/daily_power.csv`: daily aggregated data
-- `data/processed/train.csv`: chronological training split
-- `data/processed/test.csv`: chronological test split
-- `results/metrics.csv`: all individual runs
-- `results/summary.csv`: mean and standard deviation over repeated runs
-- `results/predictions_h90.csv`: test-curve predictions for the 90-day task
-- `results/predictions_h365.csv`: test-curve predictions for the 365-day task
-- `figures/*.png`: report figures and screenshot-style result panels
-- `report/main.pdf`: compiled coursework report
-- `RESULTS.md`: concise result summary for GitHub readers
-
-## Notes
-
-The original assignment references provided `train.csv` and `tes.csv` files, but this workspace only contained the PDF instructions. The scripts therefore download the official UCI dataset and build a chronological train/test split locally. The test split starts on 2009-11-27, giving exactly 365 held-out days for the long-horizon task.
-
-The report metadata has been filled with the student name, student ID, and GitHub URL in `report/metadata.tex`.
+详细结果见 `RESULTS.md`，完整报告见 `report/main.pdf`。

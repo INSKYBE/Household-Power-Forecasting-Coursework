@@ -43,7 +43,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--patience", type=int, default=6)
     parser.add_argument("--input-length", type=int, default=90)
     parser.add_argument("--device", default="auto", choices=["auto", "cpu", "mps", "cuda"])
-    parser.add_argument("--quick", action="store_true", help="Run a short smoke test.")
+    parser.add_argument("--quick", action="store_true", help="Run a reduced debug experiment.")
     return parser.parse_args()
 
 
