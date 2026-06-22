@@ -1,0 +1,259 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[a4paper,margin=1.75cm,columnsep=0.65cm]{geometry}
+\usepackage{fontspec}
+\usepackage{xeCJK}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{caption}
+\usepackage{cuted}
+\usepackage{enumitem}
+\usepackage{xcolor}
+
+\setmainfont{Times New Roman}
+\setsansfont{Arial}
+\setmonofont{Menlo}
+\setCJKmainfont{Songti SC}
+\setCJKsansfont{Heiti SC}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black,
+  citecolor=black,
+  urlcolor=blue
+}
+
+\captionsetup{font=small,labelfont=bf}
+\renewcommand{\abstractname}{摘要}
+\renewcommand{\refname}{参考文献}
+\emergencystretch=2em
+\setlength{\parindent}{1em}
+\setlength{\parskip}{0.18em}
+\setlength{\stripsep}{0.6em plus 0.2em minus 0.2em}
+\setlist[itemize]{leftmargin=1.2em,itemsep=0.1em,topsep=0.2em}
+\setlist[enumerate]{leftmargin=1.4em,itemsep=0.1em,topsep=0.2em}
+
+\input{metadata.tex}
+
+\title{\vspace{-1.2em}\bfseries 基于循环、注意力与卷积融合模型的家庭电力消耗多步预测}
+\author{
+课程大作业报告\\
+\small 作者：\studentname \quad 学号：\studentid\\
+\small 单人贡献声明：数据处理、模型实现、实验运行与结果分析由提交者负责。\\
+\small 代码位置：\href{\githuburl}{\textbf{\nolinkurl{\githuburl}}}
+}
+\date{}
+
+\begin{document}
+\twocolumn[
+\begin{@twocolumnfalse}
+\maketitle
+\vspace{-1.5em}
+\begin{abstract}
+本文研究家庭电力消耗的多变量时间序列预测问题：给定最近 90 天的日聚合用电曲线，直接预测未来 90 天与 365 天的全局有功功率变化。按照课程要求，我们分别训练 LSTM、Transformer 与自拟的多尺度卷积-注意力模型，并在两个预测长度上独立训练参数。实验基于 UCI Individual Household Electric Power Consumption 数据集构造日粒度样本，采用五个随机种子重复实验，用 MSE 与 MAE 报告均值和标准差。结果显示，LSTM 在 90 天短期预测上取得最低平均误差，Conv-Transformer 在 365 天长期预测上取得最低平均 MSE，说明局部卷积特征与注意力编码的结合对长跨度趋势建模有一定收益，但所有直接多步模型都倾向于输出平滑曲线，难以精确复现异常峰值。
+\end{abstract}
+\vspace{0.8em}
+\end{@twocolumnfalse}
+]
+
+\section{问题介绍}
+
+智能家居和智能电网需要提前估计未来负荷，以支持异常用电提醒、峰谷调度和能耗优化。家庭电力消耗同时受季节、居住行为、设备使用和气象因素影响，序列具有强周期性、突发峰值和缺失观测，这使得长期预测比单步回归更具挑战。
+
+从机器学习角度看，本题并不是单变量曲线外推，而是一个小样本、多变量、直接多步预测问题。输入端包含总有功功率、无功功率、电压、电流强度、分表能耗和日期编码等变量；输出端要求一次性给出未来连续多天的总有功功率。与单步预测相比，直接预测 90 天或 365 天曲线需要模型同时学习短期惯性、季节周期和长期均值回归。若模型容量过小，预测会退化为平滑均值；若模型容量过大，在只有约三年训练日数据的条件下又容易对局部波动过拟合。因此，本文把问题设置为对三类时序模型的可复现实证比较，而不是只追求单次最优数值。
+
+课程要求使用最近 90 天数据曲线预测未来总有功功率，并分别完成 90 天短期预测和 365 天长期预测。本文使用 UCI Machine Learning Repository 的 Individual Household Electric Power Consumption 数据集\cite{hebrail2006household}。原始数据以分钟为单位记录 2006 年 12 月至 2010 年 11 月法国某家庭的全局有功功率、无功功率、电压、电流强度和三路分表能耗。由于当前工作区只提供了题目 PDF，未提供课程中提到的 \texttt{train.csv} 和 \texttt{test.csv}，本项目从 UCI 官方数据源下载原始文本，并按时间顺序构造训练集与测试集：2009 年 11 月 27 日之前为训练集，之后 365 天为测试集。
+
+预处理遵循题目给出的日聚合规则：全局有功功率、全局无功功率和三路分表能耗按天求和，电压与电流强度按天取平均。同时按题目提示计算剩余分表能耗
+\begin{equation}
+r_t = p_t \times 1000 / 60 - (s_{1,t}+s_{2,t}+s_{3,t}),
+\end{equation}
+并对日期加入星期与年内位置的正余弦编码。训练集中共有 1077 个日样本，测试集中共有 365 个日样本。所有连续特征只用训练集统计量标准化，避免测试泄露。
+
+表 \ref{tab:data} 汇总了切分规模和窗口规模。90 天短期任务在测试年份中滚动构造 276 个窗口，每个窗口预测之后 90 天；绘制全年曲线时，将多个窗口对同一日期的预测取平均。365 天长期任务由于测试集刚好为 365 天，因此只有一个测试窗口：用训练集末尾 90 天作为输入上下文，直接预测整个测试年。这个设置与题目要求的``基于过去 90 天预测未来 90/365 天''一致，同时保证训练、验证、测试按时间顺序划分。
+
+\begin{table}[t]
+  \centering
+  \small
+  \caption{数据统计与窗口规模。目标列为日聚合全局有功功率。}
+  \label{tab:data}
+  \begin{tabular}{lc}
+    \toprule
+    项目 & 数值 \\
+    \midrule
+    训练日期范围 & 2006-12-16 至 2009-11-26 \\
+    测试日期范围 & 2009-11-27 至 2010-11-26 \\
+    训练/测试日数 & 1077 / 365 \\
+    输入特征维度 & 12 \\
+    训练目标均值/标准差 & 1569.63 / 632.99 \\
+    测试目标均值/标准差 & 1567.47 / 499.67 \\
+    90 天 train/val/test 窗口数量 & 764 / 134 / 276 \\
+    365 天 train/val/test 窗口数量 & 530 / 93 / 1 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{../figures/daily_power_overview.png}
+  \caption{UCI 家庭用电数据的日聚合全局有功功率曲线。虚线之后为测试区间。}
+  \label{fig:data}
+\end{figure}
+
+\section{模型}
+
+令 $X_{t-89:t}\in\mathbb{R}^{90\times d}$ 表示过去 90 天的多变量输入，$Y_{t+1:t+H}\in\mathbb{R}^{H}$ 表示未来 $H$ 天的目标序列，其中 $H\in\{90,365\}$。本文采用直接多输出预测，即每个模型一次性输出完整未来曲线，而不是递归地逐日预测。这样可以避免长 horizon 下误差逐步累积，但模型更容易学习条件均值，导致预测曲线较平滑。
+
+模型输入的 $d=12$ 个特征包括 6 个按天求和的能耗变量、2 个按天平均的电气状态变量，以及星期和年内位置的 4 个周期编码。所有模型共享相同的数据窗口、标准化方式、损失函数和优化器。为了满足题目中``长期预测的模型参数不能用于短期预测''的要求，本文对 $H=90$ 和 $H=365$ 分别初始化并训练独立模型，不在两个任务之间复用参数。
+
+\paragraph{LSTM.}
+LSTM 通过门控状态在时间维度上传递信息\cite{hochreiter1997lstm}。本文使用两层 LSTM 编码 90 天输入，取最后一天隐藏状态 $h_t$，经 LayerNorm、Dropout 和两层全连接网络输出 $H$ 维预测：
+\begin{equation}
+\hat{Y}_{t+1:t+H}=W_2 \phi(W_1 \operatorname{LN}(h_t)).
+\end{equation}
+该模型参数少、归纳偏置强，适合作为短期序列基线。
+
+\paragraph{Transformer.}
+Transformer 使用自注意力并行建模序列内任意两天之间的依赖\cite{vaswani2017attention}。输入首先投影到 $d_{\text{model}}=48$ 维，并加入正弦位置编码；两层 Transformer Encoder 输出最后位置的表示，再用全连接预测头生成未来 $H$ 天。与 LSTM 相比，Transformer 更容易捕捉非局部模式，但在小数据集上也更依赖正则化。
+
+\paragraph{自拟 Conv-Transformer.}
+为增强对局部用电形状的提取能力，本文提出 Conv-Transformer：先用两个一维卷积层在 90 天窗口内提取局部斜率、短期峰谷和邻域平滑模式，再与原始输入的线性投影做门控融合，最后送入 Transformer Encoder 建模较长依赖。融合公式为
+\begin{equation}
+Z = \operatorname{Conv1D}(X) + \sigma(g)\odot W_xX,
+\end{equation}
+其中 $g$ 为可学习通道门控。输出端同时使用最后位置表示与平均池化表示，减轻长期预测只依赖最后一天状态的问题。该设计借鉴卷积序列模型善于捕捉局部模式的经验\cite{bai2018tcn}，同时保留注意力对长距离依赖的建模能力。
+
+\begin{table}[t]
+  \centering
+  \small
+  \caption{主要模型与训练配置。}
+  \label{tab:config}
+  \begin{tabular}{lc}
+    \toprule
+    配置项 & 取值 \\
+    \midrule
+    输入长度 & 90 天 \\
+    预测长度 & 90 天、365 天 \\
+    LSTM 隐藏维度/层数 & 48 / 2 \\
+    Transformer $d_{\text{model}}$/层数 & 48 / 2 \\
+    注意力头数 & 4 \\
+    前馈层维度 & 128 \\
+    Dropout & 0.1 \\
+    优化器 & AdamW \\
+    学习率/权重衰减 & $10^{-3}$ / $10^{-4}$ \\
+    Batch size & 32 \\
+    最多 epoch/早停 patience & 24 / 6 \\
+    随机种子 & 13, 29, 43, 71, 101 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{../figures/model_diagram.png}
+  \caption{自拟 Conv-Transformer 的结构示意图。}
+  \label{fig:model}
+\end{figure}
+
+\noindent\fbox{\begin{minipage}{\dimexpr\linewidth-2\fboxsep-2\fboxrule\relax}
+\small
+\textbf{伪代码：训练与评估流程.}\par
+\textbf{Input:} 日聚合特征 $D$，预测长度 $H\in\{90,365\}$，模型集合 $\mathcal{M}$.\par
+\textbf{Output:} 测试集 MSE/MAE 的均值与标准差.
+\begin{enumerate}[leftmargin=1.1em,itemsep=0.02em,topsep=0.1em]
+  \item 对每个 $H$ 构造窗口 $(X_{t-89:t},Y_{t+1:t+H})$，并只用训练集拟合标准化器；
+  \item 对每个 $m\in\mathcal{M}$ 和 5 个随机种子，最小化标准化目标上的 MSE；
+  \item 在训练窗口尾部划分验证集，用早停保留验证损失最低的参数；
+  \item 反标准化测试预测，计算 MSE 与 MAE，并汇总五轮均值和标准差。
+\end{enumerate}
+\end{minipage}}\par
+
+\section{结果与分析}
+
+图 \ref{fig:metrics} 给出了五轮实验的测试集均值与标准差。90 天短期预测中，LSTM 达到最低 MSE $147479.51\pm2879.53$ 和最低 MAE $292.41\pm2.67$。Conv-Transformer 位居第二，MSE 为 $149787.55\pm5648.63$，MAE 为 $295.68\pm7.87$；标准差较大，说明其训练对初始化更敏感。普通 Transformer 的平均误差最高，可能是因为日级样本量较小，纯注意力模型缺少强局部平滑先验。
+
+365 天长期预测中，Conv-Transformer 的平均 MSE 最低，为 $158912.22\pm3077.26$，同时 MAE 为 $304.00\pm4.31$；LSTM 的 MSE 为 $159484.57\pm2377.52$，差距很小但略高。这个结果支持自拟模型的动机：卷积层先捕捉局部趋势，再由注意力层整合季节性上下文，对长跨度趋势预测更有帮助。Transformer 在长期任务上仍然最弱，MSE 为 $161864.14\pm3777.82$。
+
+为判断这些数值是否合理，表 \ref{tab:sanity} 给出了朴素基线。若始终预测训练集目标均值，90 天任务的 MSE 为 $253493.97$、MAE 为 $396.57$；若使用持久性基线，即把输入窗口最后一天数值复制到未来所有日期，90 天任务的 MSE 上升到 $389687.06$。365 天任务中，训练均值基线的 MSE 为 $248992.86$、MAE 为 $393.95$。三类神经模型的 MSE 均明显低于这些朴素基线，说明模型确实利用了多变量历史窗口和日期周期信息，而不是简单输出训练均值。另一方面，最佳模型的 RMSE 约为 $384$ 到 $399$，仍接近测试目标标准差 $499.67$ 的较大比例，这也解释了图中对尖峰负荷的拟合不足。
+
+\begin{table}[t]
+  \centering
+  \scriptsize
+  \setlength{\tabcolsep}{3pt}
+  \caption{结果合理性检查：最佳模型与朴素基线对比。}
+  \label{tab:sanity}
+  \begin{tabular}{clrr}
+    \toprule
+    Horizon & 方法 & MSE & MAE \\
+    \midrule
+    90 & 训练均值基线 & 253493.97 & 396.57 \\
+    90 & 持久性基线 & 389687.06 & 493.40 \\
+    90 & 最佳 LSTM & \textbf{147479.51} & \textbf{292.41} \\
+    365 & 训练均值基线 & 248992.86 & 393.95 \\
+    365 & 最佳 Conv-Transformer & \textbf{158912.22} & \textbf{304.00} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{../figures/metrics_table.png}
+  \caption{五轮重复实验的截图式结果表。指标在反标准化后的日聚合全局有功功率上计算。}
+  \label{fig:metrics}
+\end{figure}
+
+从预测曲线看，三类模型都能捕捉测试年份中的缓慢季节变化：年初功率较高，夏季下降，秋冬重新上升。90 天任务中，LSTM 曲线略滞后但更稳定；Conv-Transformer 和 Transformer 更贴近整体下降趋势，但个别种子下误差波动更大。365 天任务中，三种模型的曲线都比较平滑，Conv-Transformer 在夏季低谷与秋季回升处略优。黑色 Ground Truth 中存在大量尖峰和短时跌落，这些波动往往由具体家庭行为、节假日或短时设备使用触发，缺少外部行为变量时很难从过去 90 天稳定推出。因此，本文结果的合理解释是：模型学到了季节趋势和大致负荷水平，但没有充分建模不可观测的高频行为扰动。
+
+不同模型的相对表现也符合其归纳偏置。LSTM 的递归状态对连续时间平滑变化有天然约束，在 90 天任务中不容易因为小样本而产生过强波动，所以短期误差最低。普通 Transformer 在每层中直接比较任意两天，表达能力更强，但训练日样本不到 1100 个，且输入长度只有 90 天，纯注意力结构缺少局部平滑先验，因此平均误差略高。Conv-Transformer 的卷积前端先提取邻域趋势和局部峰谷，再用注意力整合长期上下文；这种设计在 365 天任务中略优，但提升幅度不大，说明开放题模型的主要价值在于结构动机和长期趋势表达，而不是对所有指标取得压倒性优势。
+
+\begin{strip}
+  \centering
+  \includegraphics[width=0.82\textwidth]{../figures/prediction_h90.png}
+  \captionof{figure}{90 天预测任务中三种模型与真实曲线的对比截图。}
+  \label{fig:h90}
+  \vspace{0.4em}
+  \includegraphics[width=0.82\textwidth]{../figures/prediction_h365.png}
+  \captionof{figure}{365 天预测任务中三种模型与真实曲线的对比截图。}
+  \label{fig:h365}
+\end{strip}
+
+\section{讨论}
+
+本文实验表明，短期预测并不一定需要更复杂的注意力结构。LSTM 的递归归纳偏置适合 90 天输入窗口，在小规模日级数据上稳定性最好。自拟 Conv-Transformer 的优势主要体现在 365 天长期预测，说明局部卷积与全局注意力的组合能更好表达跨季节趋势，但它仍不能解决异常峰值预测问题。
+
+本工作也存在几个限制。第一，当前工作区未提供课程原始 \texttt{train.csv}/\texttt{test.csv} 和天气变量文件，因此本文使用 UCI 官方数据自行构造切分，并用日历特征代替外部天气特征；若补充降水、雾天和气温等变量，长期预测可能进一步改善。第二，直接多步预测倾向于平滑输出，对峰值负荷的风险评估不足；后续可以加入分位数损失、峰值加权损失或概率预测，使模型输出高风险区间而不只是单条均值曲线。第三，日聚合简化了分钟级用电行为，保留了季节趋势但丢失了日内规律；若计算资源允许，可以使用小时级窗口或多尺度层级模型，把日内使用模式和年度季节模式同时纳入。第四，当前模型规模和训练轮数较为保守，目的是保证五轮重复实验可以在普通 CPU 上复现；若使用更长训练、学习率搜索或集成方法，绝对误差可能进一步下降。
+
+从作业质量角度看，当前结果是可信但不应过度解读的。可信之处在于：数据处理遵循题目日聚合规则，缺失值用时间插值处理；训练、验证、测试按时间顺序划分；标准化只使用训练集统计量；两个 horizon 独立训练；每个模型运行五个随机种子并报告均值与标准差；最佳模型显著优于朴素均值基线。需要谨慎之处在于：测试集来自同一家庭的一年数据，不能说明模型能直接泛化到其他家庭；模型评价主要基于 MSE/MAE，没有考察峰值召回、能耗预算误差或概率校准。因此，本文结论应表述为``在当前 UCI 单家庭日聚合设置下，LSTM 更适合短期预测，Conv-Transformer 对长期趋势略有帮助''，而不是泛化为所有家庭负荷预测任务的最优模型。
+
+可复现性方面，完整代码、实验脚本、结果表和截图文件已整理并推送到 GitHub 项目结构中。本文报告文字使用 Codex 辅助整理，实验图表和指标均由仓库脚本生成；提交前请作者逐行核验姓名、学号、仓库链接和实验结果。
+
+\begin{thebibliography}{9}
+\bibitem{hebrail2006household}
+Georges Hebrail and Alice Berard.
+\newblock Individual Household Electric Power Consumption.
+\newblock UCI Machine Learning Repository, 2006.
+\newblock DOI: \href{https://doi.org/10.24432/C58K54}{10.24432/C58K54}.
+
+\bibitem{hochreiter1997lstm}
+Sepp Hochreiter and Jürgen Schmidhuber.
+\newblock Long Short-Term Memory.
+\newblock \emph{Neural Computation}, 9(8):1735--1780, 1997.
+\newblock DOI: \href{https://doi.org/10.1162/neco.1997.9.8.1735}{10.1162/neco.1997.9.8.1735}.
+
+\bibitem{vaswani2017attention}
+Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan N. Gomez, {\L}ukasz Kaiser, and Illia Polosukhin.
+\newblock Attention is All you Need.
+\newblock \emph{Advances in Neural Information Processing Systems}, 30, 2017.
+\newblock \href{https://proceedings.neurips.cc/paper/2017/hash/3f5ee243547dee91fbd053c1c4a845aa-Abstract.html}{NeurIPS proceedings page}.
+
+\bibitem{bai2018tcn}
+Shaojie Bai, J. Zico Kolter, and Vladlen Koltun.
+\newblock An Empirical Evaluation of Generic Convolutional and Recurrent Networks for Sequence Modeling.
+\newblock arXiv:1803.01271, 2018.
+\newblock \href{https://arxiv.org/abs/1803.01271}{arXiv:1803.01271}.
+\end{thebibliography}
+
+\end{document}
